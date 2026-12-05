@@ -8,7 +8,7 @@ export type CommunityMessage = {
   id: string; author: string; body: string; created: string;
   photo?: string; region?: string; observed?: string; direction?: string; latitude?: number; longitude?: number;
 };
-export type CommunityPost = CommunityMessage & { title: string; kind: string; petId?: string; petName?: string; petBreed?: string; petPhoto?: string; linked: number };
+export type CommunityPost = CommunityMessage & { title: string; kind: string; petId?: string; petName?: string; petBreed?: string; petPhoto?: string; linked: number; reportToken?: string | null; flyer?: number };
 export type CommunityComment = CommunityMessage & { parent: string };
 
 export type SavedPetProfile = Omit<Pet, "place" | "date" | "time">;

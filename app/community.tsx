@@ -6,14 +6,16 @@ import { categories, type CommunityComment, type CommunityPet, type CommunityPos
 import type { Pet } from "@/lib/rescue";
 import { AccountPetFields, readAccountPet } from "./account-pet-fields";
 import { SightingMap } from "./community-map";
+import { SearchFlyer } from "./search-flyer";
 
 type Feed = { user: CommunityUser | null; posts: CommunityPost[]; comments: CommunityComment[]; pets: CommunityPet[]; ownPets: { id: string; name: string }[]; total: number; more: boolean };
 const empty: Feed = { user: null, posts: [], comments: [], pets: [], ownPets: [], total: 0, more: false };
 const displayTime = (value: string) => new Date(value).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
 const locationUrl = (lat: number, lon: number) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=12/${lat}/${lon}`;
 
-export default function Community({ resizePhoto, roomKey, pet, initialAuth, initialPost, onSession, onLogout }: {
+export default function Community({ resizePhoto, roomKey, reportToken, pet, initialAuth, initialPost, onSession, onLogout, onRegisterMissing }: {
   resizePhoto: (file: File) => Promise<string>; roomKey: string; pet: Pet | null;
+  reportToken?: string; onRegisterMissing: () => void;
   initialAuth?: "login" | "register"; initialPost?: string; onSession: (user: CommunityUser | null) => void;
   onLogout: () => Promise<void>;
 }) {
@@ -22,7 +24,8 @@ export default function Community({ resizePhoto, roomKey, pet, initialAuth, init
   const [filter, setFilter] = useState("");
   const [postPage, setPostPage] = useState(1);
   const [feedLoading, setFeedLoading] = useState(false);
-  const [pane, setPane] = useState<"feed" | "pets">("feed");
+  const [pane, setPane] = useState<"feed" | "pets" | "missing">("feed");
+  const [showFlyer, setShowFlyer] = useState(false);
   const [compose, setCompose] = useState<"post" | "pet" | null>(null);
   const [auth, setAuth] = useState<"login" | "register" | null>(initialAuth ?? null);
   const [category, setCategory] = useState<string>("일상 이야기");
@@ -111,7 +114,8 @@ export default function Community({ resizePhoto, roomKey, pet, initialAuth, init
       {feed.user ? <button className="secondary" onClick={() => void logout()}>{feed.user.nickname} · 로그아웃</button> :
         <button className="secondary" onClick={() => setAuth(auth ? null : "login")}>로그인 · 가입</button>}</div>
     <div className="room-actions">
-      <button className={pane === "feed" ? "primary" : "secondary"} onClick={() => { setPane("feed"); setCompose(null); }}>게시판</button>
+      <button className={pane === "feed" ? "primary" : "secondary"} onClick={() => { setPane("feed"); chooseTopic(""); setCompose(null); }}>게시판</button>
+      <button className={pane === "missing" ? "primary" : "secondary"} aria-pressed={pane === "missing"} onClick={() => { setPane("missing"); chooseTopic("실종 동물"); setCompose(null); }}>실종 전단지</button>
       <button className={pane === "pets" ? "primary" : "secondary"} onClick={() => { setPane("pets"); setCompose(null); }}>우리 아이 소개</button>
       <button className="secondary" onClick={() => void load()}>새로고침</button>
     </div>
@@ -137,9 +141,17 @@ export default function Community({ resizePhoto, roomKey, pet, initialAuth, init
       </article>)}</div>
       {loaded && !feed.pets.length && <div className="empty">등록된 반려동물 프로필이 없어요.</div>}
     </> : <>
+      {pane === "missing" ? <>
+        <div className="section-head"><div><h3>가족을 찾고 있어요</h3><p>전단지와 QR을 살펴보고, 작은 단서라도 ‘목격 제보하기’로 알려주세요. 제보는 보호자의 수색방으로 전달됩니다.</p></div>
+          <button className="primary" onClick={() => { if (!feed.user) setAuth("login"); else setShowFlyer(!showFlyer); }}>{showFlyer ? "전단지 작성 닫기" : "실종 전단지 올리기"}</button></div>
+        {showFlyer && feed.user && (pet && roomKey && reportToken ?
+          <SearchFlyer key={roomKey} pet={pet} roomKey={roomKey} reportToken={reportToken} initiallyOpen onPublished={() => { chooseTopic("실종 동물"); if (postPage === 1) void load(); }}/>
+          : <div className="room-panel"><h3>먼저 우리 아이의 실종 정보를 등록해 주세요</h3><p>사진과 실종 정보를 등록하면 제보용 QR이 있는 전단지를 만들어 올릴 수 있어요.</p><button className="primary" onClick={onRegisterMissing}>실종 정보 등록하기</button></div>)}
+      </> : <>
       <div className="community-topics" aria-label="커뮤니티 주제">{[["", "전체 이야기"], ...categories.slice(0, 4).map((item) => [item, item])].map(([value, label]) => <button key={value} className={filter === value ? "primary" : "secondary"} aria-pressed={filter === value} onClick={() => chooseTopic(value)}>{label}</button>)}</div>
       <div className="section-head"><div className="filters"><label>게시판 <select value={filter} onChange={(event) => chooseTopic(event.target.value)}><option value="">전체</option>{categories.map((item) => <option key={item}>{item}</option>)}</select></label></div>
         <button className="primary" onClick={() => start("post")}>{compose === "post" ? "글쓰기 닫기" : "글쓰기"}</button></div>
+      </>}
       {compose === "post" && <form className="room-panel dialog-content" onSubmit={(event) => void submit(event, "post")}>
         <p>게시글과 첨부 사진은 다른 이용자에게 공개됩니다. 연락처나 상세 주소는 올리지 마세요.</p>
         <label>분류<select name="category" value={category} onChange={(event) => { setCategory(event.target.value); setPoint(undefined); }}>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>
@@ -158,7 +170,12 @@ export default function Community({ resizePhoto, roomKey, pet, initialAuth, init
       {posts.map((post) => <article id={`post-${post.id}`} key={post.id} className="room-panel">
           <span className="tag">{post.kind}</span><h3>{post.title}</h3><p>{post.author} · {displayTime(post.created)}{post.region ? ` · ${post.region}` : ""}</p>
           <p className="community-body">{post.body}</p>
-          {(post.photo || post.petPhoto) && <img className="community-photo" src={post.photo || post.petPhoto} alt="게시글의 반려동물" loading="lazy"/>}
+          {(post.photo || post.petPhoto) && <img className={post.flyer ? "community-flyer" : "community-photo"} src={post.photo || post.petPhoto} alt={post.flyer ? `${post.title} 실종 전단지와 시민 제보 QR` : "게시글의 반려동물"} loading="lazy"/>}
+          {post.flyer && <div className="room-actions">
+            {post.reportToken ? <a className="primary" href={`/#room=${post.reportToken}`} target="_blank" rel="noreferrer">목격 제보하기 ↗</a> : <p>현재 제보 링크를 사용할 수 없습니다.</p>}
+            <a className="secondary" href={post.photo} download={`${post.title}-전단지.${post.photo?.startsWith("data:image/jpeg") ? "jpg" : "png"}`}>전단지 저장</a>
+            <p>휴대전화는 제보 버튼을 누르거나, 다른 기기로 전단지의 QR을 스캔해 주세요. 로그인 없이 제보할 수 있어요.</p>
+          </div>}
           {post.petName && <p>반려동물 프로필 · {post.petName}{post.petBreed ? ` · ${post.petBreed}` : ""}</p>}
           <button className="secondary" aria-expanded={active === post.id} onClick={() => { setActive(active === post.id ? "" : post.id); setWitness(false); setPoint(undefined); }}>{post.kind === "실종 동물" ? "댓글 · 목격 제보" : "댓글"} {feed.comments.filter((item) => item.parent === post.id).length}</button>
           {active === post.id && <div className="community-comments">
@@ -181,7 +198,7 @@ export default function Community({ resizePhoto, roomKey, pet, initialAuth, init
           </div>}
         </article>)}
       {feedLoading && <p role="status">이야기를 불러오고 있어요.</p>}
-      {loaded && !feedLoading && !posts.length && <div className="empty community-empty"><h3>{filter ? `‘${filter}’에 올라온 글이 없어요` : "첫 이야기를 기다리고 있어요"}</h3><p>오늘의 산책이나 우리 아이의 귀여운 순간을 나눠 주세요.</p><button className="primary" onClick={() => start("post")}>첫 이야기 쓰기</button></div>}
+      {loaded && !feedLoading && !posts.length && <div className="empty community-empty"><h3>{pane === "missing" ? "아직 올라온 실종 전단지가 없어요" : filter ? `‘${filter}’에 올라온 글이 없어요` : "첫 이야기를 기다리고 있어요"}</h3><p>{pane === "missing" ? "실종 전단지를 올려 주변 이웃에게 도움을 요청해 보세요." : "오늘의 산책이나 우리 아이의 귀여운 순간을 나눠 주세요."}</p>{pane !== "missing" && <button className="primary" onClick={() => start("post")}>첫 이야기 쓰기</button>}</div>}
       {(postPage > 1 || feed.more) && <div className="room-actions"><button className="secondary" disabled={feedLoading || postPage === 1} onClick={() => setPostPage(postPage - 1)}>이전 이야기</button><span>{postPage}쪽 · {feed.total}개의 이야기</span><button className="secondary" disabled={feedLoading || !feed.more} onClick={() => setPostPage(postPage + 1)}>다음 이야기</button></div>}
     </>}
   </section>;

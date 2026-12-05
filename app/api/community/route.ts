@@ -23,6 +23,9 @@ const petProfile = z.object({
 });
 const pointInput = z.tuple([z.number().min(32).max(40), z.number().min(123).max(133)]);
 const content = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("flyer"), roomKey: z.string().regex(/^[\w-]{43}$/),
+    photo: z.string().max(1_800_000).regex(/^data:image\/(?:png|jpeg);base64,[a-zA-Z0-9+/]+={0,2}$/),
+    title: txt(100).min(1), body: txt(2000).min(1), region: txt(80) }),
   z.object({ action: z.literal("link-room"), roomKey: z.string().regex(/^[\w-]{43}$/) }),
   z.object({ action: z.literal("watch"), endpoint: webPush, point: pointInput, radius: z.union([z.literal(5), z.literal(10), z.literal(30), z.literal(100)]) }),
   z.object({ action: z.literal("unwatch"), endpoint: webPush }),
@@ -106,7 +109,10 @@ export async function GET(request: Request) {
   const windowQuery = "SELECT id FROM community WHERE parent IS NULL AND (?='' OR kind=?) ORDER BY created DESC,id DESC LIMIT 20 OFFSET ?";
   const details = "d.photo,d.region,d.observed,d.direction,d.latitude,d.longitude";
   const posts = await db.prepare(`SELECT c.id,c.kind,c.author,c.title,c.body,c.created,d.pet_id AS petId, p.name AS petName, p.breed AS petBreed, p.photo AS petPhoto,
-    (d.room_owner IS NOT NULL) AS linked,${details} FROM community c LEFT JOIN community_details d ON d.id=c.id
+    (d.room_owner IS NOT NULL) AS linked,(f.post_id IS NOT NULL) AS flyer,
+    CASE WHEN f.post_id IS NOT NULL THEN r.reporter ELSE NULL END AS reportToken,
+    ${details} FROM community c LEFT JOIN community_details d ON d.id=c.id
+    LEFT JOIN community_flyers f ON f.post_id=c.id LEFT JOIN rooms r ON r.owner=d.room_owner
     LEFT JOIN community_pets p ON p.id=d.pet_id
     WHERE c.parent IS NULL AND (c.id=? OR c.id IN (${windowQuery})) ORDER BY c.created DESC,c.id DESC`).all(selected, category, category, (page - 1) * 20);
   const comments = await db.prepare(`SELECT c.parent,c.id,c.author,c.body,c.created,${details}
@@ -133,6 +139,9 @@ export async function POST(request: Request) {
   try { value = JSON.parse(raw); } catch { return reply({ error: "입력 내용을 확인해 주세요." }, 400); }
   const checked = content.safeParse(value);
   if (!checked.success) {
+    if (typeof value === "object" && value !== null && "action" in value && value.action === "flyer") {
+      return reply({ error: "전단지 이미지와 제목·내용을 확인해 주세요. 이미지가 크면 다시 생성해 주세요." }, 400);
+    }
     const hasPetError = checked.error.issues.some((issue) => issue.path[0] === "pet");
     return reply({ error: hasPetError ? "반려동물 이름과 특징, 사진 2~5장을 확인해 주세요." :
       "입력 내용을 확인해 주세요. 아이디는 영문·숫자 3자 이상, 비밀번호는 8자 이상이에요." }, 400);
@@ -181,6 +190,21 @@ export async function POST(request: Request) {
     return reply({ error: "잠시 후 다시 작성해 주세요." }, 429);
   }
   const id = randomUUID();
+  if (data.action === "flyer") {
+    const room = await findRoom(data.roomKey);
+    const account = room && await db.prepare("SELECT account_id FROM account_rooms WHERE owner=?").get(room.owner);
+    if (!room || room.owner !== data.roomKey || account?.account_id !== user.id) {
+      return reply({ error: "내 계정에 등록된 수색방의 전단지만 게시할 수 있어요." }, 403);
+    }
+    await transaction(async () => {
+      await db.prepare("INSERT INTO community VALUES (?,?,?,?,?,?,?,?)")
+        .run(id, null, "실종 동물", user.nickname, data.title, data.body, now, user.id);
+      await db.prepare("INSERT INTO community_details VALUES (?,?,?,?,?,?,?,?,?)")
+        .run(id, null, room.owner, data.photo, data.region, "", "", null, null);
+      await db.prepare("INSERT INTO community_flyers VALUES (?)").run(id);
+    });
+    return reply({ saved: true, id }, 201);
+  }
   const post = data.action === "post" ? data : null;
   const comment = data.action === "comment" ? data : null;
   if (post?.petId && !await db.prepare("SELECT id FROM community_pets WHERE id=? AND account_id=?").get(post.petId, user.id)) {

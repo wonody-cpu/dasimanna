@@ -190,6 +190,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .map-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
 .map-list [aria-pressed="true"] { border-color: var(--green); background: var(--mint); }
 .community-photo { display: block; width: min(100%, 330px); max-height: 280px; object-fit: contain; object-position: left center; border-radius: 10px; margin-block: 8px; }
+.community-flyer { display: block; width: min(100%, 560px); height: auto; border-radius: 12px; margin-block: 18px; }
 .community-comment { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .community-comment .tag { margin-left: 8px; }
 .community-map { background: #f5faf6; border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-block: 8px; }

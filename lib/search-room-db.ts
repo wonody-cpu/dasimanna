@@ -56,6 +56,9 @@ export const { database, transaction } = createSqliteDriver(`
       photo TEXT NOT NULL, region TEXT NOT NULL, observed TEXT NOT NULL, direction TEXT NOT NULL,
       latitude REAL, longitude REAL
     );
+    CREATE TABLE IF NOT EXISTS community_flyers (
+      post_id TEXT PRIMARY KEY REFERENCES community(id) ON DELETE CASCADE
+    );
 `);
 
 export async function findRoom(key: string) {
