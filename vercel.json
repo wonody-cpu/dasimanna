@@ -1,0 +1,11 @@
+{
+  "framework": "nextjs",
+  "schedules": {
+    "rescue-search": {
+      "path": "/api/cron/rescues",
+      "schedule": "*/15 * * * *",
+      "requestMethod": "GET",
+      "jitter": 15
+    }
+  }
+}

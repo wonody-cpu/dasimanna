@@ -1,0 +1,225 @@
+import { after } from "next/server";
+import { notifyNeighborhood } from "@/lib/neighborhood-alerts";
+import { pushId, pushKey } from "@/lib/rescue-push";
+import { runRescueWorker } from "@/lib/rescue-worker";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { database, findRoom, put, transaction } from "@/lib/search-room-db";
+import { isRescueOrigin } from "@/lib/rescue-origin";
+import { authenticateCommunity, communityUser, endCommunitySession, updateCommunityAccount } from "@/lib/community-session";
+import { provinceOf } from "@/lib/rescue-regions";
+import { categories, type AccountPet, type SavedPetProfile } from "@/lib/community";
+import { photoInput, webPush } from "@/lib/search-room";
+
+const txt = (max: number) => z.string().trim().max(max);
+const credentials = {
+  handle: z.string().trim().min(3).max(24).regex(/^[a-zA-Z0-9_-]+$/),
+  password: z.string().min(8).max(128),
+};
+const petProfile = z.object({
+  name: txt(35).min(1), species: z.enum(["dog", "cat"]), breed: txt(50),
+  sex: z.enum(["수컷", "암컷", "미상"]), color: txt(60), features: txt(400).min(1),
+  photos: z.array(photoInput).min(2).max(5), bio: txt(400), public: z.boolean(),
+});
+const pointInput = z.tuple([z.number().min(32).max(40), z.number().min(123).max(133)]);
+const content = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("link-room"), roomKey: z.string().regex(/^[\w-]{43}$/) }),
+  z.object({ action: z.literal("watch"), endpoint: webPush, point: pointInput, radius: z.union([z.literal(5), z.literal(10), z.literal(30), z.literal(100)]) }),
+  z.object({ action: z.literal("unwatch"), endpoint: webPush }),
+  z.object({ action: z.literal("register"), ...credentials, nickname: txt(24).min(1), pet: petProfile }),
+  z.object({ action: z.literal("login"), ...credentials }),
+  z.object({ action: z.literal("logout") }),
+  z.object({ action: z.literal("pet"), pet: petProfile, id: z.uuid().optional() }),
+  z.object({ action: z.literal("account"), nickname: txt(24).min(1), handle: credentials.handle,
+    currentPassword: z.string().max(128).optional(), newPassword: z.union([credentials.password, z.literal("")]).optional() }),
+  z.object({ action: z.literal("post"), category: z.enum(categories), title: txt(100).min(1), body: txt(2000).min(1),
+    petId: z.uuid().optional(), roomKey: z.string().regex(/^[\w-]{43}$/).optional(), photo: photoInput.optional(), region: txt(80).optional(), observed: z.iso.datetime({ local: true }).optional(), direction: txt(100).optional(), point: pointInput.optional() }),
+  z.object({ action: z.literal("comment"), parent: z.uuid(), body: txt(2000).min(1), photo: photoInput.optional(), region: txt(80).optional(),
+    observed: z.iso.datetime({ local: true }).optional(), direction: txt(100).optional(),
+    point: pointInput.optional() }),
+]);
+async function savePet(accountId: string, data: z.infer<typeof petProfile>, created: string, existingId?: string) {
+  const db = database();
+  const id = existingId ?? randomUUID();
+  const { bio, public: visible, ...profile } = data;
+  if (existingId) {
+    const changed = await db.prepare("UPDATE community_pets SET name=?,species=?,breed=?,bio=?,photo=? WHERE id=? AND account_id=?")
+      .run(profile.name, profile.species, profile.breed, bio, profile.photos[0], id, accountId);
+    if (!changed.changes) return false;
+  } else {
+  await db.prepare("INSERT INTO community_pets VALUES (?,?,?,?,?,?,?,?)")
+      .run(id, accountId, profile.name, profile.species, profile.breed, bio, profile.photos[0], created);
+  }
+  await db.prepare("INSERT INTO community_pet_details VALUES (?,?,?) ON CONFLICT(pet_id) DO UPDATE SET profile=excluded.profile, public=excluded.public")
+    .run(id, JSON.stringify(profile), Number(visible));
+  return true;
+}
+
+const reply = (value: unknown, status = 200, cookie?: string) => Response.json(value, {
+  status, headers: { "Cache-Control": "no-store", ...(cookie ? { "Set-Cookie": cookie } : {}) },
+});
+
+export async function GET(request: Request) {
+  const db = database();
+  const user = (await communityUser(request)) ?? null;
+  const scope = new URL(request.url).searchParams.get("scope");
+  if (scope === "sightings") {
+    const query = new URL(request.url).searchParams;
+    const page = Math.min(1000, Math.max(1, Math.floor(Number(query.get("page")) || 1)));
+    const tokens = (query.get("region") || "").slice(0, 80).trim().split(/\s+/).filter(Boolean).slice(0, 5).map((word) => provinceOf(word) || word);
+    const regionFilter = tokens.map(() => " AND instr(replace(d.region,' ',''),?)>0").join("");
+    const condition = `(c.kind='목격 정보' OR (c.parent IS NOT NULL AND d.observed<>''))${regionFilter}`;
+    const reports = await db.prepare(`SELECT c.id,COALESCE(c.parent,c.id) AS postId,c.author,c.body,c.created,
+      COALESCE(p.title,c.title) AS title,d.photo,d.region,d.observed,d.direction,d.latitude,d.longitude
+      FROM community c JOIN community_details d ON d.id=c.id LEFT JOIN community p ON p.id=c.parent
+      WHERE ${condition} ORDER BY c.created DESC,c.id DESC LIMIT 10 OFFSET ?`).all(...tokens, (page - 1) * 10);
+    const count = await db.prepare(`SELECT count(*) AS total FROM community c JOIN community_details d ON d.id=c.id WHERE ${condition}`).get(...tokens);
+    return reply({ reports, total: Number(count?.total || 0), page });
+  }
+  if (scope === "session") return reply({ user });
+  if (scope === "rooms") {
+    if (!user) return reply({ error: "내 수색방을 불러오려면 로그인해 주세요." }, 401);
+    const rows = await db.prepare(`SELECT r.owner AS key,r.pet,r.synced FROM account_rooms a JOIN rooms r ON r.owner=a.owner
+      WHERE a.account_id=? ORDER BY a.linked_at DESC,r.owner DESC`).all(user.id);
+    return reply({ rooms: rows.map((row) => ({ key: row.key, name: JSON.parse(String(row.pet)).name, lastSync: row.synced })) });
+  }
+  if (scope === "profiles") {
+    if (!user) return reply({ error: "저장한 반려동물을 불러오려면 로그인해 주세요." }, 401);
+    const rows = await db.prepare(`SELECT p.id,p.name,p.species,p.breed,p.photo,p.bio,d.profile,d.public
+      FROM community_pets p LEFT JOIN community_pet_details d ON d.pet_id=p.id
+      WHERE p.account_id=? ORDER BY p.created DESC`).all(user.id);
+    const pets: AccountPet[] = rows.map((row) => {
+      const profile = row.profile ? JSON.parse(String(row.profile)) as SavedPetProfile : {
+        name: String(row.name), species: row.species === "cat" ? "cat" as const : "dog" as const, breed: String(row.breed),
+        sex: "미상", color: "", features: String(row.bio), photos: row.photo ? [String(row.photo)] : [],
+      };
+      return { id: String(row.id), ...profile, bio: String(row.bio), public: row.public === null || row.public === 1 };
+    });
+    return reply({ pets, user });
+  }
+  const focusPost = z.uuid().safeParse(new URL(request.url).searchParams.get("post"));
+  const selected = focusPost.success ? focusPost.data : "";
+  const query = new URL(request.url).searchParams;
+  const page = Math.min(1000, Math.max(1, Math.floor(Number(query.get("page")) || 1)));
+  const category = query.get("category") || "";
+  if (category && !categories.some((item) => item === category)) return reply({ error: "게시판 분류를 확인해 주세요." }, 400);
+  const windowQuery = "SELECT id FROM community WHERE parent IS NULL AND (?='' OR kind=?) ORDER BY created DESC,id DESC LIMIT 20 OFFSET ?";
+  const details = "d.photo,d.region,d.observed,d.direction,d.latitude,d.longitude";
+  const posts = await db.prepare(`SELECT c.id,c.kind,c.author,c.title,c.body,c.created,d.pet_id AS petId, p.name AS petName, p.breed AS petBreed, p.photo AS petPhoto,
+    (d.room_owner IS NOT NULL) AS linked,${details} FROM community c LEFT JOIN community_details d ON d.id=c.id
+    LEFT JOIN community_pets p ON p.id=d.pet_id
+    WHERE c.parent IS NULL AND (c.id=? OR c.id IN (${windowQuery})) ORDER BY c.created DESC,c.id DESC`).all(selected, category, category, (page - 1) * 20);
+  const comments = await db.prepare(`SELECT c.parent,c.id,c.author,c.body,c.created,${details}
+    FROM community c LEFT JOIN community_details d ON d.id=c.id WHERE c.parent IN
+    (SELECT id FROM community WHERE parent IS NULL AND (id=? OR id IN (${windowQuery}))) ORDER BY c.created DESC,c.id DESC LIMIT 100`).all(selected, category, category, (page - 1) * 20);
+  const total = Number((await db.prepare("SELECT count(*) AS total FROM community WHERE parent IS NULL AND (?='' OR kind=?)").get(category, category))?.total || 0);
+  const pets = await db.prepare(`SELECT p.id,p.name,p.species,p.breed,p.bio,p.photo,a.nickname AS author
+    FROM community_pets p JOIN community_accounts a ON a.id=p.account_id
+    LEFT JOIN community_pet_details d ON d.pet_id=p.id
+    WHERE d.pet_id IS NULL OR d.public=1 ORDER BY p.created DESC LIMIT 20`).all();
+  const ownPets = user ? await db.prepare("SELECT id,name FROM community_pets WHERE account_id=? ORDER BY created DESC").all(user.id) : [];
+  const neighborhoodPosts = await db.prepare(`SELECT c.id,c.kind,c.title,c.author,c.created,'' AS body,0 AS linked,d.region,d.observed,d.direction,d.latitude,d.longitude
+    FROM community c LEFT JOIN community_details d ON d.id=c.id WHERE c.parent IS NULL AND c.kind IN ('실종 동물','목격 정보') ORDER BY c.created DESC LIMIT 100`).all();
+  const watches = user ? await db.prepare("SELECT latitude,longitude,radius FROM neighborhood_alerts WHERE account_id=?").all(user.id) : [];
+  return reply({ user, posts, comments: comments.reverse(), pets, ownPets, neighborhoodPosts, watches, pushKey: await pushKey(), page, total, more: page * 20 < total });
+}
+
+export async function POST(request: Request) {
+  if (!isRescueOrigin(request)) return reply({ error: "다시만나 앱을 연 탭에서 작성해 주세요." }, 403);
+  if (Number(request.headers.get("content-length")) > 2_100_000) return reply({ error: "사진 파일이 너무 커요." }, 413);
+  const raw = await request.text();
+  if (raw.length > 2_100_000) return reply({ error: "사진 파일이 너무 커요." }, 413);
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return reply({ error: "입력 내용을 확인해 주세요." }, 400); }
+  const checked = content.safeParse(value);
+  if (!checked.success) {
+    const hasPetError = checked.error.issues.some((issue) => issue.path[0] === "pet");
+    return reply({ error: hasPetError ? "반려동물 이름과 특징, 사진 2~5장을 확인해 주세요." :
+      "입력 내용을 확인해 주세요. 아이디는 영문·숫자 3자 이상, 비밀번호는 8자 이상이에요." }, 400);
+  }
+  const data = checked.data;
+  if (data.action === "login" || data.action === "register") {
+    const result = await authenticateCommunity(request, data, data.action === "register" ?
+      (accountId) => savePet(accountId, data.pet, new Date().toISOString()) : undefined);
+    return reply(result.error ? { error: result.error } : { saved: true }, result.status, result.cookie);
+  }
+  if (data.action === "logout") return reply({ saved: true }, 200, await endCommunitySession(request));
+
+  const user = await communityUser(request);
+  if (!user) return reply({ error: "글을 쓰려면 로그인해 주세요." }, 401);
+  const db = database();
+  if (data.action === "link-room") {
+    const room = await findRoom(data.roomKey);
+    if (!room || room.owner !== data.roomKey) return reply({ error: "보호자의 수색방만 계정에 저장할 수 있어요." }, 403);
+    const linked = await transaction(async () => {
+      await db.prepare("INSERT OR IGNORE INTO account_rooms VALUES (?,?,?)").run(room.owner, user.id, new Date().toISOString());
+      return (await db.prepare("SELECT account_id FROM account_rooms WHERE owner=?").get(room.owner))?.account_id === user.id;
+    });
+    return linked ? reply({ saved: true }) : reply({ error: "다른 계정에 연결된 수색방입니다." }, 409);
+  }
+  if (data.action === "watch") {
+    const [lat, lon] = data.point.map((value) => Math.round(value * 100) / 100);
+    await db.prepare("INSERT INTO neighborhood_alerts VALUES (?,?,?,?,?,?) ON CONFLICT(account_id,id) DO UPDATE SET latitude=excluded.latitude,longitude=excluded.longitude,radius=excluded.radius")
+      .run(user.id, pushId(data.endpoint), data.endpoint, lat, lon, data.radius);
+    return reply({ saved: true });
+  }
+  if (data.action === "unwatch") {
+    await db.prepare("DELETE FROM neighborhood_alerts WHERE account_id=? AND id=?").run(user.id, pushId(data.endpoint));
+    return reply({ saved: true });
+  }
+  const now = new Date().toISOString();
+  if (data.action === "account") {
+    const result = await updateCommunityAccount(request, user.id, data);
+    return reply(result.error ? { error: result.error } : { saved: true }, result.status);
+  }
+  if (data.action === "pet") {
+    const saved = await transaction(() => savePet(user.id, data.pet, now, data.id));
+    return saved ? reply({ saved: true }, data.id ? 200 : 201) : reply({ error: "이 반려동물 프로필을 수정할 수 없어요." }, 404);
+  }
+  const since = new Date(Date.now() - 60_000).toISOString();
+  if (Number((await db.prepare("SELECT count(*) AS total FROM community WHERE author_hash=? AND created>=?").get(user.id, since))?.total) >= 5) {
+    return reply({ error: "잠시 후 다시 작성해 주세요." }, 429);
+  }
+  const id = randomUUID();
+  const post = data.action === "post" ? data : null;
+  const comment = data.action === "comment" ? data : null;
+  if (post?.petId && !await db.prepare("SELECT id FROM community_pets WHERE id=? AND account_id=?").get(post.petId, user.id)) {
+    return reply({ error: "내 반려동물 프로필만 연결할 수 있어요." }, 403);
+  }
+  const linkedRoom = post?.roomKey ? await findRoom(post.roomKey) : undefined;
+  if (post?.roomKey && (post.category !== "실종 동물" || linkedRoom?.owner !== post.roomKey)) {
+    return reply({ error: "이 실종 수색방을 연결할 수 없어요." }, 403);
+  }
+  const parent = comment ? await db.prepare(`SELECT c.kind,d.room_owner FROM community c LEFT JOIN community_details d ON c.id=d.id
+    WHERE c.id=? AND c.parent IS NULL`).get(comment.parent) : undefined;
+  if (comment && !parent) return reply({ error: "게시글을 찾을 수 없습니다." }, 404);
+  if (comment && (comment.point || comment.observed || comment.region || comment.direction) &&
+    (parent?.kind !== "실종 동물" || !comment.observed || !comment.region || !comment.point)) {
+    return reply({ error: "목격 제보에는 날짜, 지역과 지도 위치가 필요해요." }, 400);
+  }
+  if (post?.category === "목격 정보" && (!post.photo || !post.point || !post.observed || !post.region)) return reply({ error: "목격글에는 사진, 목격 시각, 동네와 지도 위치가 필요해요." }, 400);
+  if (post?.point && !["실종 동물", "목격 정보"].includes(post.category)) return reply({ error: "지도 위치는 실종·목격글에 등록해 주세요." }, 400);
+  const point = (comment?.point ?? post?.point)?.map((number) => Math.round(number * 100) / 100);
+  await transaction(async () => {
+    await db.prepare("INSERT INTO community VALUES (?,?,?,?,?,?,?,?)").run(id, comment?.parent ?? null,
+      post?.category ?? "", user.nickname, post?.title ?? "", data.body, now, user.id);
+    await db.prepare("INSERT INTO community_details VALUES (?,?,?,?,?,?,?,?,?)").run(id, post?.petId ?? null,
+      linkedRoom?.owner ?? null, data.photo ?? "", data.region ?? "", (comment?.observed ?? post?.observed) ?? "", (comment?.direction ?? post?.direction) ?? "", point?.[0] ?? null, point?.[1] ?? null);
+    if (comment?.observed && point && typeof parent?.room_owner === "string") {
+      const [date, time] = comment.observed.split("T");
+      const sightingId = "sighting-" + id;
+      await put(parent.room_owner, "sighting", sightingId, {
+        id: sightingId, sourceCommunityId: id, postId: comment.parent, region: comment.region, date, time, direction: comment.direction ?? "",
+        features: comment.body.slice(0, 400), photo: comment.photo ?? "", point,
+      });
+    }
+  });
+  if (point && (post || comment?.observed)) {
+    const location: [number, number] = [point[0], point[1]];
+    after(async () => {
+      await notifyNeighborhood(location, user.id);
+      if (comment?.observed && typeof parent?.room_owner === "string") await runRescueWorker(parent.room_owner);
+    });
+  }
+  return reply({ saved: true }, 201);
+}

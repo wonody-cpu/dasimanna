@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: dasimanna
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: dasimanna-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: RESCUE_DB_PATH
+        value: /var/data/rescue.sqlite
+      - key: ANIMAL_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
