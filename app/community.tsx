@@ -13,9 +13,10 @@ const empty: Feed = { user: null, posts: [], comments: [], pets: [], ownPets: []
 const displayTime = (value: string) => new Date(value).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
 const locationUrl = (lat: number, lon: number) => `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=12/${lat}/${lon}`;
 
-export default function Community({ resizePhoto, roomKey, reportToken, pet, initialAuth, initialPost, onSession, onLogout, onRegisterMissing }: {
+export default function Community({ resizePhoto, roomKey, reportToken, flyerDraft, onFlyerSaved, pet, initialAuth, initialPost, onSession, onLogout, onRegisterMissing }: {
   resizePhoto: (file: File) => Promise<string>; roomKey: string; pet: Pet | null;
   reportToken?: string; onRegisterMissing: () => void;
+  flyerDraft?: { place: string; contact: string }; onFlyerSaved: (draft: { place: string; contact: string }, token: string) => void;
   initialAuth?: "login" | "register"; initialPost?: string; onSession: (user: CommunityUser | null) => void;
   onLogout: () => Promise<void>;
 }) {
@@ -145,7 +146,7 @@ export default function Community({ resizePhoto, roomKey, reportToken, pet, init
         <div className="section-head"><div><h3>가족을 찾고 있어요</h3><p>전단지와 QR을 살펴보고, 작은 단서라도 ‘목격 제보하기’로 알려주세요. 제보는 보호자의 수색방으로 전달됩니다.</p></div>
           <button className="primary" onClick={() => { if (!feed.user) setAuth("login"); else setShowFlyer(!showFlyer); }}>{showFlyer ? "전단지 작성 닫기" : "실종 전단지 올리기"}</button></div>
         {showFlyer && feed.user && (pet && roomKey && reportToken ?
-          <SearchFlyer key={roomKey} pet={pet} roomKey={roomKey} reportToken={reportToken} initiallyOpen onPublished={() => { chooseTopic("실종 동물"); if (postPage === 1) void load(); }}/>
+          <SearchFlyer key={roomKey} pet={pet} roomKey={roomKey} reportToken={reportToken} draft={flyerDraft} onDraftSaved={onFlyerSaved} initiallyOpen onPublished={() => { chooseTopic("실종 동물"); if (postPage === 1) void load(); }}/>
           : <div className="room-panel"><h3>먼저 우리 아이의 실종 정보를 등록해 주세요</h3><p>사진과 실종 정보를 등록하면 제보용 QR이 있는 전단지를 만들어 올릴 수 있어요.</p><button className="primary" onClick={onRegisterMissing}>실종 정보 등록하기</button></div>)}
       </> : <>
       <div className="community-topics" aria-label="커뮤니티 주제">{[["", "전체 이야기"], ...categories.slice(0, 4).map((item) => [item, item])].map(([value, label]) => <button key={value} className={filter === value ? "primary" : "secondary"} aria-pressed={filter === value} onClick={() => chooseTopic(value)}>{label}</button>)}</div>

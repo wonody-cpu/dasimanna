@@ -27,6 +27,7 @@ export const petInput = z.object({
 });
 
 export const roomAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("save-flyer"), place: text(80), contact: text(60) }),
   z.object({ action: z.literal("refresh-candidates") }),
   z.object({ action: z.literal("import-sighting"), id: z.uuid() }),
   z.object({ action: z.literal("analyze"), id: text(100).min(1), photo: comparisonPhoto }),
@@ -51,6 +52,7 @@ export type RoomMember = { id: string; name: string; joinedAt: string };
 export type RoomMessage = { id: string; memberId: string; name: string; message: string; createdAt: string };
 export type Sighting = { sourceCommunityId?: string; postId?: string; id: string; region: string; date: string; time: string; direction: string; features: string; photo: string; reporterName?: string; contact?: string; receivedAt?: string; point?: [number, number] };
 export type RoomData = {
+  flyerDraft?: { place: string; contact: string };
   searchInfo?: CandidateSearch;
   members: RoomMember[];
   messages: RoomMessage[];

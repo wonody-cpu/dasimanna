@@ -37,19 +37,20 @@ export async function GET(request: Request) {
   const role = key === room.owner ? "owner" : "family";
   const me = await memberFor(request, room.owner) ?? (role === "owner" ? { id: "owner", name: "보호자", joinedAt: "" } : undefined);
   if (!me) return json({ joinFor: { name: pet.name } });
-  const [results, notices, sightings, reviews, alerts, publicPushKey, members, messages, searchInfo] = await Promise.all([
+  const [results, notices, sightings, reviews, alerts, publicPushKey, members, messages, searchInfo, flyers] = await Promise.all([
     records<PhotoAssessment>(room.owner, "assessment"), records<Notice>(room.owner, "notice"),
     records<Sighting>(room.owner, "sighting"), records<Review>(room.owner, "review"),
     records<boolean>(room.owner, "alert"), pushKey(),
     records<RoomMember>(room.owner, "member"),
     database().prepare("SELECT value FROM records WHERE owner=? AND kind='chat' ORDER BY json_extract(value,'$.createdAt') DESC, id DESC LIMIT 100").all(room.owner),
     records<CandidateSearch>(room.owner, "search-info"),
+    role === "owner" ? records<{ place: string; contact: string }>(room.owner, "flyer") : Promise.resolve({} as Record<string, { place: string; contact: string }>),
   ]);
   if (process.env.VERCEL === "1" && (!searchInfo.current || !room.synced || Date.now() - Date.parse(room.synced) >= 300_000)) scheduleRescueSync(room.owner);
   const data: RoomData = {
     searchInfo: searchInfo.current,
     me, members: Object.values(members), messages: messages.map((row) => JSON.parse(String(row.value)) as RoomMessage).reverse(),
-    role, ...(role === "owner" ? { familyToken: room.family, reportToken: room.reporter } : {}),
+    role, ...(role === "owner" ? { familyToken: room.family, reportToken: room.reporter, flyerDraft: flyers.current } : {}),
     ai: Boolean(room.ai), results, notices: Object.values(notices), sightings: Object.values(sightings), reviews,
     alerts: Object.entries(alerts).filter(([, open]) => open).map(([id]) => id),
     lastSync: room.synced ?? undefined, lastError: room.error ?? undefined, pushKey: publicPushKey,
@@ -111,6 +112,11 @@ export async function POST(request: Request) {
   if (!me) return json({ error: "이름을 입력하고 수색방에 입장해 주세요." }, 403);
 
   switch (input.action) {
+    case "save-flyer": {
+      if (key !== room.owner) return denied();
+      await put(room.owner, "flyer", "current", { place: input.place, contact: input.contact });
+      break;
+    }
     case "refresh-candidates": {
       try {
         const collected = await collectRoomCandidates(JSON.parse(room.pet) as Pet);

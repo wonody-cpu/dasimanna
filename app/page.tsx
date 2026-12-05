@@ -1,7 +1,7 @@
 "use client";
 
 /* eslint-disable @next/next/no-img-element */
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Community from "./community";
 import { SearchTabs, type SearchTab } from "./search-tabs";
 import { SearchSightings } from "./search-sightings";
@@ -123,6 +123,9 @@ export default function Home() {
   const modal = useRef<HTMLDialogElement>(null);
   const [roomKey, setRoomKey] = useState("");
   const [room, setRoom] = useState<RoomData | null>(null);
+  const saveFlyerDraft = useCallback((flyerDraft: { place: string; contact: string }, reportToken: string) => {
+    setRoom((current) => current?.reportToken === reportToken ? { ...current, flyerDraft } : current);
+  }, []);
   const [roomPet, setRoomPet] = useState<Pet | null>(null);
   const [roomError, setRoomError] = useState("");
   const [roomBusy, setRoomBusy] = useState(false);
@@ -658,7 +661,7 @@ export default function Home() {
             </article>)}</div> : <div className="empty" role="status">{loading ? "공고를 조회하고 있어요." : recentOnly ? "최근 1시간에 확인된 새 공고가 없어요." : "이 페이지에 조건에 맞는 공고가 없어요."}</div>}
             {!recentOnly && <div className="room-actions"><button className="secondary" disabled={page === 1 || loading} onClick={() => setPage(page - 1)}>이전 공고</button><button className="secondary" disabled={!more || loading} onClick={() => setPage(page + 1)}>다음 공고</button></div>}
           </section>}
-          {view === "community" && <Community key={`${authPanel?.version ?? 0}:${communityPost}`} initialAuth={authPanel?.mode} initialPost={communityPost || undefined} onSession={setAccountUser} onLogout={logout} resizePhoto={resizePhoto} roomKey={room?.role === "owner" ? roomKey : ""} reportToken={room?.role === "owner" ? room.reportToken : undefined} pet={pet} onRegisterMissing={edit}/>}
+          {view === "community" && <Community key={`${authPanel?.version ?? 0}:${communityPost}`} initialAuth={authPanel?.mode} initialPost={communityPost || undefined} onSession={setAccountUser} onLogout={logout} resizePhoto={resizePhoto} roomKey={room?.role === "owner" ? roomKey : ""} reportToken={room?.role === "owner" ? room.reportToken : undefined} flyerDraft={room?.flyerDraft} onFlyerSaved={saveFlyerDraft} pet={pet} onRegisterMissing={edit}/>}
           {view === "account" && <AccountSettings resizePhoto={resizePhoto} onSession={setAccountUser} onLogout={logout}/>}
           {view === "home" && searchTab === "recommendations" && <section id="ai-candidates" className="candidates" aria-label="AI로 찾는 닮은 아이 공고">
             <div className="section-head"><div><h2>AI로 찾는 닮은 아이 공고 <span>{recommendations.length}</span></h2><p>{pet ? `${pet.breed || "등록 정보"}와 실종 날짜로 후보를 모으고, AI 사진 비교로 닮은 정도와 주요 특징을 확인해요. 아직 사진을 비교하지 않은 공고는 ‘분석 대기’로 표시됩니다.` : "실종 정보와 사진을 등록하면 AI 사진 비교로 닮은 아이를 찾을 수 있어요."}</p></div>
@@ -690,7 +693,7 @@ export default function Home() {
           </section>}
           {view === "home" && searchTab === "sightings" && <SearchSightings pet={pet} room={room} roomKey={roomKey} update={() => refreshRoom(roomKey)} openNotice={openNotice} openPost={openCommunityPost}/>}
           {view === "home" && searchTab === "family" && room && <RoomCollaboration room={room} roomKey={roomKey} notices={sourceNotices} candidates={relevant.map(({ item }) => item)} update={() => refreshRoom(roomKey)} openNotice={openNotice}/>}
-          {view === "home" && searchTab === "summary" && pet && room?.reportToken && <SearchFlyer key={pet.photos[0] + pet.name + pet.date} pet={pet} reportToken={room.reportToken} roomKey={room.role === "owner" ? roomKey : undefined}/>}
+          {view === "home" && searchTab === "summary" && pet && room?.reportToken && <SearchFlyer key={pet.photos[0] + pet.name + pet.date} pet={pet} reportToken={room.reportToken} roomKey={room.role === "owner" ? roomKey : undefined} draft={room.flyerDraft} onDraftSaved={saveFlyerDraft}/>}
           {view === "home" && searchTab === "family" && room && <RoomLinks room={room} roomKey={roomKey} update={() => refreshRoom(roomKey)} toggleAI={async () => {
             if (!pet) return;
             await roomRequest(roomKey, { action: "edit", pet, ai: !room.ai });
