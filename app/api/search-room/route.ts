@@ -135,7 +135,8 @@ export async function POST(request: Request) {
     }
     case "import-sighting": {
       const source = await database().prepare(`SELECT c.id,c.parent,c.body,d.photo,d.region,d.observed,d.direction,d.latitude,d.longitude
-        FROM community c JOIN community_details d ON d.id=c.id WHERE c.id=? AND (c.kind='목격 정보' OR (c.parent IS NOT NULL AND d.observed<>''))`).get(input.id);
+        FROM community c JOIN community_details d ON d.id=c.id WHERE c.id=? AND (c.kind='목격 정보' OR (c.parent IS NOT NULL AND d.observed<>''))
+        AND NOT EXISTS (SELECT 1 FROM community_post_meta m WHERE m.id=COALESCE(c.parent,c.id) AND m.demo=1)`).get(input.id);
       if (!source) return json({ error: "목격 제보를 찾을 수 없습니다." }, 404);
       const observed = String(source.observed || "");
       if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(observed)) return json({ error: "목격 시각이 없는 글입니다. 원문에서 시각을 먼저 확인해 주세요." }, 400);

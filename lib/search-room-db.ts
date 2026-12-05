@@ -59,6 +59,16 @@ export const { database, transaction } = createSqliteDriver(`
     CREATE TABLE IF NOT EXISTS community_flyers (
       post_id TEXT PRIMARY KEY REFERENCES community(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS community_post_meta (
+      id TEXT PRIMARY KEY REFERENCES community(id) ON DELETE CASCADE,
+      demo INTEGER NOT NULL DEFAULT 0, editorial INTEGER NOT NULL DEFAULT 0,
+      price INTEGER, source_url TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS community_reactions (
+      post_id TEXT REFERENCES community(id) ON DELETE CASCADE,
+      account_id TEXT REFERENCES community_accounts(id) ON DELETE CASCADE,
+      PRIMARY KEY(post_id, account_id)
+    );
 `);
 
 export async function findRoom(key: string) {
